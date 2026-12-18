@@ -5254,8 +5254,10 @@
             state.macros[slot] = text;
             document.getElementById("macroText").value = text;
           } else {
-            // Some steps have no text form; keep steps as source of truth so
-            // a later text-mode save can't overwrite the device macro with stale text.
+            // Some steps have no text form; clear stale text from a previous
+            // slot so a later text-mode save can't overwrite the device macro with it.
+            state.macros[slot] = "";
+            document.getElementById("macroText").value = "";
             setMacroEditorMode("steps");
           }
           updateMacroStats();
