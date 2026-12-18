@@ -2594,57 +2594,26 @@
           this.ctx.resume();
         }
       }
-      playUnlock() {
+      playChime(freq, sweepTo, gain, durSec) {
         try {
           this.ensureContext();
           if (!this.ctx) return;
           const osc = this.ctx.createOscillator();
-          const gain = this.ctx.createGain();
-          osc.connect(gain);
-          gain.connect(this.ctx.destination);
+          const g = this.ctx.createGain();
+          osc.connect(g);
+          g.connect(this.ctx.destination);
           const t = this.ctx.currentTime;
-          osc.frequency.setValueAtTime(2000, t);
-          osc.frequency.setValueAtTime(3000, t + 0.07);
-          gain.gain.setValueAtTime(0.12, t);
-          gain.gain.exponentialRampToValueAtTime(0.001, t + 0.2);
-          osc.start(t);
-          osc.stop(t + 0.2);
-        } catch (e) { console.warn("Audio chime error", e); }
-      }
-      playLock() {
-        try {
-          this.ensureContext();
-          if (!this.ctx) return;
-          const osc = this.ctx.createOscillator();
-          const gain = this.ctx.createGain();
-          osc.connect(gain);
-          gain.connect(this.ctx.destination);
-          const t = this.ctx.currentTime;
-          osc.frequency.setValueAtTime(3000, t);
-          osc.frequency.setValueAtTime(2000, t + 0.07);
-          gain.gain.setValueAtTime(0.1, t);
-          gain.gain.exponentialRampToValueAtTime(0.001, t + 0.18);
-          osc.start(t);
-          osc.stop(t + 0.18);
-        } catch (e) { console.warn("Audio chime error", e); }
-      }
-      playTone(freq, durMs) {
-        try {
-          this.ensureContext();
-          if (!this.ctx) return;
-          const osc = this.ctx.createOscillator();
-          const gain = this.ctx.createGain();
-          osc.connect(gain);
-          gain.connect(this.ctx.destination);
-          const t = this.ctx.currentTime;
-          const durSec = Math.max(0.01, durMs / 1000);
           osc.frequency.setValueAtTime(freq, t);
-          gain.gain.setValueAtTime(0.15, t);
-          gain.gain.exponentialRampToValueAtTime(0.001, t + durSec);
+          if (sweepTo) osc.frequency.setValueAtTime(sweepTo, t + 0.07);
+          g.gain.setValueAtTime(gain, t);
+          g.gain.exponentialRampToValueAtTime(0.001, t + durSec);
           osc.start(t);
           osc.stop(t + durSec);
-        } catch (e) { console.warn("Audio tone error", e); }
+        } catch (e) { console.warn("Audio chime error", e); }
       }
+      playUnlock() { this.playChime(2000, 3000, 0.12, 0.2); }
+      playLock() { this.playChime(3000, 2000, 0.1, 0.18); }
+      playTone(freq, durMs) { this.playChime(freq, null, 0.15, Math.max(0.01, durMs / 1000)); }
     }
 
     const soundChime = new AudioChime();
@@ -3200,6 +3169,14 @@
         toast.style.transition = "all 0.3s ease";
         setTimeout(() => toast.remove(), 300);
       }, 4000);
+    }
+
+    // Shared error handling for serial commands: toast + LOCKED modal
+    function handleSerialError(err) {
+      showToast(err.message, "error");
+      if (err.message && err.message.includes("LOCKED")) {
+        document.getElementById("unlockModal").classList.add("open");
+      }
     }
 
     // Web Serial Communication Protocol Driver
@@ -4081,6 +4058,15 @@
       document.getElementById("pickerSelectionSummary").innerHTML = `Selected: <strong>${primary}</strong> <span style="color: var(--text-muted);">(${sub})</span>`;
     }
 
+    function applyPickerItem(item) {
+      pendingPickerSelection = {
+        beh: item.beh || BEH_KP,
+        p1: (item.beh) ? (item.p1 !== undefined ? item.p1 : 0) : item.code,
+        p2: (item.p2 !== undefined) ? item.p2 : 0
+      };
+      updatePickerSelectionPreview();
+    }
+
     function renderPickerCategory(catName) {
       const grid = document.getElementById("pickerGrid");
       grid.innerHTML = "";
@@ -4095,14 +4081,7 @@
         const div = document.createElement("div");
         div.className = "picker-item";
         div.innerHTML = `<div class="item-code">${item.name}</div><div class="item-desc">${item.desc}</div>`;
-        div.addEventListener("click", () => {
-          pendingPickerSelection = {
-            beh: item.beh || BEH_KP,
-            p1: (item.beh) ? (item.p1 !== undefined ? item.p1 : 0) : item.code,
-            p2: (item.p2 !== undefined) ? item.p2 : 0
-          };
-          updatePickerSelectionPreview();
-        });
+        div.addEventListener("click", () => applyPickerItem(item));
         grid.appendChild(div);
       });
     }
@@ -4291,19 +4270,46 @@
       }
     }
 
-    // Macro Step Estimation
-    function estimateMacroSteps(text) {
-      let steps = 0;
-      const shifted = "!@#$%^&*()_+{}|:\"<>?~";
-      for (let i = 0; i < text.length; i++) {
-        const ch = text[i];
-        if ((ch >= 'A' && ch <= 'Z') || shifted.includes(ch)) {
-          steps += 4;
+    // Macro ASCII <-> step encoding (shared by save, read and step estimation)
+    function asciiToMacroSteps(text) {
+      const steps = [];
+      const shiftChars = {
+        "!": 0x07001E, "@": 0x07001F, "#": 0x070020, "$": 0x070021, "%": 0x070022,
+        "^": 0x070023, "&": 0x070024, "*": 0x070025, "(": 0x070026, ")": 0x070027,
+        "_": 0x07002D, "+": 0x07002E, "{": 0x07002F, "}": 0x070030, "|": 0x070031,
+        ":": 0x070033, '"': 0x070034, "~": 0x070035, "<": 0x070036, ">": 0x070037, "?": 0x070038
+      };
+      const plainChars = {
+        " ": 0x07002C, "\n": 0x070028, "\t": 0x07002B, "-": 0x07002D, "=": 0x07002E,
+        "[": 0x07002F, "]": 0x070030, "\\": 0x070031, ";": 0x070033, "'": 0x070034,
+        "`": 0x070035, ",": 0x070036, ".": 0x070037, "/": 0x070038
+      };
+      for (const ch of text) {
+        if (ch === "\r") continue;
+        let kc = null, needShift = false;
+        if (ch >= "a" && ch <= "z") kc = 0x070004 + (ch.charCodeAt(0) - 97);
+        else if (ch >= "A" && ch <= "Z") { kc = 0x070004 + (ch.charCodeAt(0) - 65); needShift = true; }
+        else if (ch >= "1" && ch <= "9") kc = 0x07001E + (ch.charCodeAt(0) - 49);
+        else if (ch === "0") kc = 0x070027;
+        else if (shiftChars[ch]) { kc = shiftChars[ch]; needShift = true; }
+        else if (plainChars[ch]) kc = plainChars[ch];
+        if (!kc) continue;
+        if (needShift) {
+          steps.push({ keycode: 0x0700E1, pressed: true });
+          steps.push({ keycode: kc, pressed: true });
+          steps.push({ keycode: kc, pressed: false });
+          steps.push({ keycode: 0x0700E1, pressed: false });
         } else {
-          steps += 2;
+          steps.push({ keycode: kc, pressed: true });
+          steps.push({ keycode: kc, pressed: false });
         }
       }
       return steps;
+    }
+
+    // Macro Step Estimation
+    function estimateMacroSteps(text) {
+      return asciiToMacroSteps(text).length;
     }
 
     // Rotary Encoder Action Mappings & Synchronization
@@ -4435,6 +4441,60 @@
       }
     }
 
+    // Sync pw/mouse/audio config state to the UI controls
+    function applyConfigsToUI() {
+      const pw = state.pwConfig;
+      const lenEl = document.getElementById("pwLengthInput");
+      const intEl = document.getElementById("pwIntervalSlider");
+      const intValEl = document.getElementById("pwIntervalValue");
+      const specEl = document.getElementById("pwSpecialsInput");
+      if (lenEl) lenEl.value = pw.defaultLen;
+      if (intEl) intEl.value = pw.intervalMs;
+      if (intValEl) intValEl.innerText = `${pw.intervalMs} ms`;
+      if (specEl) specEl.value = pw.specials;
+
+      const mc = state.mouseConfig;
+      const mmvTimeEl = document.getElementById("mmvTimeSlider");
+      const mmvTimeValEl = document.getElementById("mmvTimeValue");
+      const mscTimeEl = document.getElementById("mscTimeSlider");
+      const mscTimeValEl = document.getElementById("mscTimeValue");
+      const mscStepEl = document.getElementById("mscStepSlider");
+      const mscStepValEl = document.getElementById("mscStepValue");
+      if (mmvTimeEl) mmvTimeEl.value = mc.mmvTimeMs;
+      if (mmvTimeValEl) mmvTimeValEl.innerText = `${mc.mmvTimeMs} ms`;
+      if (mscTimeEl) mscTimeEl.value = mc.mscTimeMs;
+      if (mscTimeValEl) mscTimeValEl.innerText = `${mc.mscTimeMs} ms`;
+      if (mscStepEl) mscStepEl.value = mc.mscStep;
+      if (mscStepValEl) mscStepValEl.innerText = `${mc.mscStep}`;
+
+      document.querySelectorAll(".mmv-exp-btn").forEach(btn => {
+        const active = parseInt(btn.dataset.exp, 10) === mc.mmvExp;
+        btn.classList.toggle("active", active);
+        btn.classList.toggle("btn-primary", active);
+        btn.classList.toggle("btn-secondary", !active);
+      });
+      document.querySelectorAll(".msc-exp-btn").forEach(btn => {
+        const active = parseInt(btn.dataset.exp, 10) === mc.mscExp;
+        btn.classList.toggle("active", active);
+        btn.classList.toggle("btn-primary", active);
+        btn.classList.toggle("btn-secondary", !active);
+      });
+
+      const ac = state.audioConfig;
+      const masterEl = document.getElementById("audioMasterSwitch");
+      const clickyEl = document.getElementById("audioClickySwitch");
+      const freqEl = document.getElementById("audioFreqSlider");
+      const freqValEl = document.getElementById("audioFreqValue");
+      const durEl = document.getElementById("audioDurSlider");
+      const durValEl = document.getElementById("audioDurValue");
+      if (masterEl) masterEl.checked = ac.masterEn;
+      if (clickyEl) clickyEl.checked = ac.clickyEn;
+      if (freqEl) freqEl.value = ac.freqHz;
+      if (freqValEl) freqValEl.innerText = `${ac.freqHz} Hz`;
+      if (durEl) durEl.value = ac.durMs;
+      if (durValEl) durValEl.innerText = `${ac.durMs} ms`;
+    }
+
     async function loadExtraConfigsFromDevice() {
       try {
         const pwResp = await serialDriver.sendCommand(CMD_GET_PW_CONFIG);
@@ -4445,14 +4505,6 @@
           const sLen = d[2];
           const specials = new TextDecoder().decode(d.slice(3, 3 + sLen)).replace(/\0/g, "");
           state.pwConfig = { defaultLen, intervalMs, specials };
-          const lenEl = document.getElementById("pwLengthInput");
-          const intEl = document.getElementById("pwIntervalSlider");
-          const intValEl = document.getElementById("pwIntervalValue");
-          const specEl = document.getElementById("pwSpecialsInput");
-          if (lenEl) lenEl.value = defaultLen;
-          if (intEl) intEl.value = intervalMs;
-          if (intValEl) intValEl.innerText = `${intervalMs} ms`;
-          if (specEl) specEl.value = specials;
         }
       } catch (err) {
         console.warn("Failed to load password config from device:", err);
@@ -4468,32 +4520,6 @@
           const mscExp = d[5];
           const mscStep = d[6];
           state.mouseConfig = { mmvTimeMs, mmvExp, mscTimeMs, mscExp, mscStep };
-
-          const mmvTimeEl = document.getElementById("mmvTimeSlider");
-          const mmvTimeValEl = document.getElementById("mmvTimeValue");
-          const mscTimeEl = document.getElementById("mscTimeSlider");
-          const mscTimeValEl = document.getElementById("mscTimeValue");
-          const mscStepEl = document.getElementById("mscStepSlider");
-          const mscStepValEl = document.getElementById("mscStepValue");
-          if (mmvTimeEl) mmvTimeEl.value = mmvTimeMs;
-          if (mmvTimeValEl) mmvTimeValEl.innerText = `${mmvTimeMs} ms`;
-          if (mscTimeEl) mscTimeEl.value = mscTimeMs;
-          if (mscTimeValEl) mscTimeValEl.innerText = `${mscTimeMs} ms`;
-          if (mscStepEl) mscStepEl.value = mscStep;
-          if (mscStepValEl) mscStepValEl.innerText = `${mscStep}`;
-
-          document.querySelectorAll(".mmv-exp-btn").forEach(btn => {
-            const active = parseInt(btn.dataset.exp, 10) === mmvExp;
-            btn.classList.toggle("active", active);
-            btn.classList.toggle("btn-primary", active);
-            btn.classList.toggle("btn-secondary", !active);
-          });
-          document.querySelectorAll(".msc-exp-btn").forEach(btn => {
-            const active = parseInt(btn.dataset.exp, 10) === mscExp;
-            btn.classList.toggle("active", active);
-            btn.classList.toggle("btn-primary", active);
-            btn.classList.toggle("btn-secondary", !active);
-          });
         }
       } catch (err) {
         console.warn("Failed to load mouse config from device:", err);
@@ -4508,23 +4534,12 @@
           const freqHz = d[2] | (d[3] << 8);
           const durMs = d[4];
           state.audioConfig = { masterEn, clickyEn, freqHz, durMs };
-
-          const masterEl = document.getElementById("audioMasterSwitch");
-          const clickyEl = document.getElementById("audioClickySwitch");
-          const freqEl = document.getElementById("audioFreqSlider");
-          const freqValEl = document.getElementById("audioFreqValue");
-          const durEl = document.getElementById("audioDurSlider");
-          const durValEl = document.getElementById("audioDurValue");
-          if (masterEl) masterEl.checked = masterEn;
-          if (clickyEl) clickyEl.checked = clickyEn;
-          if (freqEl) freqEl.value = freqHz;
-          if (freqValEl) freqValEl.innerText = `${freqHz} Hz`;
-          if (durEl) durEl.value = durMs;
-          if (durValEl) durValEl.innerText = `${durMs} ms`;
         }
       } catch (err) {
         console.warn("Failed to load audio config from device:", err);
       }
+
+      applyConfigsToUI();
     }
 
     // Connect & Initial Handshake
@@ -4637,15 +4652,21 @@
       if (!state.keymaps[layer]) {
         state.keymaps[layer] = new Array(62);
       }
-      for (let i = 0; i <= 61; i++) {
-        const resp = await serialDriver.sendCommand(CMD_GET_KEY, new Uint8Array([layer, i]));
-        if (resp && resp.data.length >= 11) {
+      for (let start = 0; start <= 61; start += 16) {
+        const idxs = [];
+        for (let i = start; i <= Math.min(start + 15, 61); i++) idxs.push(i);
+        // Responses may arrive in any order; pendingRequests matches them by seq.
+        const resps = await Promise.all(idxs.map(i =>
+          serialDriver.sendCommand(CMD_GET_KEY, new Uint8Array([layer, i]))
+        ));
+        resps.forEach((resp, j) => {
+          if (!resp || resp.data.length < 11) return;
           const d = resp.data;
           const beh = d[2];
           const p1 = (d[3] | (d[4] << 8) | (d[5] << 16) | (d[6] << 24)) >>> 0;
           const p2 = (d[7] | (d[8] << 8) | (d[9] << 16) | (d[10] << 24)) >>> 0;
-          state.keymaps[layer][i] = { beh, p1, p2 };
-        }
+          state.keymaps[layer][idxs[j]] = { beh, p1, p2 };
+        });
       }
       if (layer === state.activeLayer) {
         renderAllKeycaps();
@@ -4862,11 +4883,8 @@
           closeKeycodePicker();
           showToast(`Updated binding for Key #${idx} on Layer ${layer}`, "success");
         } catch (err) {
-          showToast(err.message, "error");
-          if (err.message.includes("LOCKED")) {
-            closeKeycodePicker();
-            document.getElementById("unlockModal").classList.add("open");
-          }
+          if (err.message.includes("LOCKED")) closeKeycodePicker();
+          handleSerialError(err);
         }
       });
 
@@ -4894,14 +4912,7 @@
           const div = document.createElement("div");
           div.className = "picker-item";
           div.innerHTML = `<div class="item-code">${item.name}</div><div class="item-desc">${item.desc}</div>`;
-          div.addEventListener("click", () => {
-            pendingPickerSelection = {
-              beh: item.beh || BEH_KP,
-              p1: (item.beh) ? (item.p1 !== undefined ? item.p1 : 0) : item.code,
-              p2: (item.p2 !== undefined) ? item.p2 : 0
-            };
-            updatePickerSelectionPreview();
-          });
+          div.addEventListener("click", () => applyPickerItem(item));
           grid.appendChild(div);
         });
       });
@@ -4912,8 +4923,7 @@
           await serialDriver.sendCommand(CMD_SAVE_KEYMAP);
           showToast("Keymap changes committed to Flash NVS!", "success");
         } catch (err) {
-          showToast(err.message, "error");
-          if (err.message.includes("LOCKED")) document.getElementById("unlockModal").classList.add("open");
+          handleSerialError(err);
         }
       });
 
@@ -4922,8 +4932,7 @@
           await serialDriver.sendCommand(CMD_DISCARD_KEYMAP);
           showToast("Uncommitted RAM changes discarded.", "info");
         } catch (err) {
-          showToast(err.message, "error");
-          if (err.message.includes("LOCKED")) document.getElementById("unlockModal").classList.add("open");
+          handleSerialError(err);
         }
       });
 
@@ -4975,63 +4984,47 @@
         return `0x${kc.toString(16)}`;
       }
 
-      function asciiToMacroSteps(text) {
-        const steps = [];
-        const shiftChars = {
-          "!": 0x07001E, "@": 0x07001F, "#": 0x070020, "$": 0x070021, "%": 0x070022,
-          "^": 0x070023, "&": 0x070024, "*": 0x070025, "(": 0x070026, ")": 0x070027,
-          "_": 0x07002D, "+": 0x07002E, "{": 0x07002F, "}": 0x070030, "|": 0x070031,
-          ":": 0x070033, '"': 0x070034, "~": 0x070035, "<": 0x070036, ">": 0x070037, "?": 0x070038
-        };
-        const plainChars = {
-          " ": 0x07002C, "\n": 0x070028, "\t": 0x07002B, "-": 0x07002D, "=": 0x07002E,
-          "[": 0x07002F, "]": 0x070030, "\\": 0x070031, ";": 0x070033, "'": 0x070034,
-          "`": 0x070035, ",": 0x070036, ".": 0x070037, "/": 0x070038
-        };
-        for (const ch of text) {
-          if (ch === "\r") continue;
-          let kc = null, needShift = false;
-          if (ch >= "a" && ch <= "z") kc = 0x070004 + (ch.charCodeAt(0) - 97);
-          else if (ch >= "A" && ch <= "Z") { kc = 0x070004 + (ch.charCodeAt(0) - 65); needShift = true; }
-          else if (ch >= "1" && ch <= "9") kc = 0x07001E + (ch.charCodeAt(0) - 49);
-          else if (ch === "0") kc = 0x070027;
-          else if (shiftChars[ch]) { kc = shiftChars[ch]; needShift = true; }
-          else if (plainChars[ch]) kc = plainChars[ch];
-          if (!kc) continue;
-          if (needShift) {
-            steps.push({ keycode: 0x0700E1, pressed: true });
-            steps.push({ keycode: kc, pressed: true });
-            steps.push({ keycode: kc, pressed: false });
-            steps.push({ keycode: 0x0700E1, pressed: false });
-          } else {
-            steps.push({ keycode: kc, pressed: true });
-            steps.push({ keycode: kc, pressed: false });
-          }
-        }
-        return steps;
+      const shiftMap = {
+        0x1E:"!",0x1F:"@",0x20:"#",0x21:"$",0x22:"%",0x23:"^",0x24:"&",0x25:"*",0x26:"(",0x27:")",
+        0x2D:"_",0x2E:"+",0x2F:"{",0x30:"}",0x31:"|",0x33:":",0x34:'"',0x35:"~",0x36:"<",0x37:">",0x38:"?"
+      };
+      const plainMap = {
+        0x28:"\n",0x2B:"\t",0x2C:" ",0x2D:"-",0x2E:"=",0x2F:"[",0x30:"]",0x31:"\\",
+        0x33:";",0x34:"'",0x35:"`",0x36:",",0x37:".",0x38:"/"
+      };
+
+      // Character form of a single press step, or null when it has no text form
+      function macroStepChar(u, shifted) {
+        if (u >= 0x04 && u <= 0x1D) return String.fromCharCode((shifted ? 65 : 97) + (u - 0x04));
+        if (u >= 0x1E && u <= 0x26) return shifted ? shiftMap[u] : String.fromCharCode(49 + (u - 0x1E));
+        if (u === 0x27) return shifted ? ")" : "0";
+        if (shifted && shiftMap[u]) return shiftMap[u];
+        if (plainMap[u]) return plainMap[u];
+        return null;
       }
 
       function macroStepsToAsciiText(steps) {
-        const shiftMap = {
-          0x1E:"!",0x1F:"@",0x20:"#",0x21:"$",0x22:"%",0x23:"^",0x24:"&",0x25:"*",0x26:"(",0x27:")",
-          0x2D:"_",0x2E:"+",0x2F:"{",0x30:"}",0x31:"|",0x33:":",0x34:'"',0x35:"~",0x36:"<",0x37:">",0x38:"?"
-        };
-        const plainMap = {
-          0x28:"\n",0x2B:"\t",0x2C:" ",0x2D:"-",0x2E:"=",0x2F:"[",0x30:"]",0x31:"\\",
-          0x33:";",0x34:"'",0x35:"`",0x36:",",0x37:".",0x38:"/"
-        };
         let out = "", shifted = false;
         for (const s of steps) {
           const u = s.keycode & 0xFFFF;
           if (u === 0xE1 || u === 0xE5) { shifted = !!s.pressed; continue; }
           if (!s.pressed) continue;
-          if (u >= 0x04 && u <= 0x1D) out += String.fromCharCode((shifted ? 65 : 97) + (u - 0x04));
-          else if (u >= 0x1E && u <= 0x26) out += shifted ? shiftMap[u] : String.fromCharCode(49 + (u - 0x1E));
-          else if (u === 0x27) out += shifted ? ")" : "0";
-          else if (shifted && shiftMap[u]) out += shiftMap[u];
-          else if (plainMap[u]) out += plainMap[u];
+          const ch = macroStepChar(u, shifted);
+          if (ch !== null) out += ch;
         }
         return out;
+      }
+
+      // True when every press step maps back to text (safe to show in the textarea)
+      function macroStepsLossless(steps) {
+        let shifted = false;
+        for (const s of steps) {
+          const u = s.keycode & 0xFFFF;
+          if (u === 0xE1 || u === 0xE5) { shifted = !!s.pressed; continue; }
+          if (!s.pressed) continue;
+          if (macroStepChar(u, shifted) === null) return false;
+        }
+        return true;
       }
 
       const macroStepSelect = document.getElementById("macroStepKeySelect");
@@ -5213,8 +5206,7 @@
           updateMacroStats();
           renderMacroSteps();
         } catch (err) {
-          showToast(err.message, "error");
-          if (err.message.includes("LOCKED")) document.getElementById("unlockModal").classList.add("open");
+          handleSerialError(err);
         }
       });
 
@@ -5225,8 +5217,7 @@
           await serialDriver.sendCommand(CMD_PLAY_MACRO, new Uint8Array([slot]));
           showToast(`Triggered physical playback of Macro Slot ${slot}!`, "success");
         } catch (err) {
-          showToast(err.message, "error");
-          if (err.message.includes("LOCKED")) document.getElementById("unlockModal").classList.add("open");
+          handleSerialError(err);
         }
       });
 
@@ -5258,15 +5249,20 @@
             if (count === 0 || offset >= total || offset >= 256) break;
           }
           state.macroSteps[slot] = allSteps;
-          const text = macroStepsToAsciiText(allSteps);
-          state.macros[slot] = text;
-          document.getElementById("macroText").value = text;
+          if (macroStepsLossless(allSteps)) {
+            const text = macroStepsToAsciiText(allSteps);
+            state.macros[slot] = text;
+            document.getElementById("macroText").value = text;
+          } else {
+            // Some steps have no text form; keep steps as source of truth so
+            // a later text-mode save can't overwrite the device macro with stale text.
+            setMacroEditorMode("steps");
+          }
           updateMacroStats();
           renderMacroSteps();
           showToast(`Read ${allSteps.length} steps from Macro Slot ${slot}.`, "success");
         } catch (err) {
-          showToast(err.message, "error");
-          if (err.message.includes("LOCKED")) document.getElementById("unlockModal").classList.add("open");
+          handleSerialError(err);
         }
       });
 
@@ -5275,7 +5271,8 @@
         const backupData = {
           preonic_macros_version: 1,
           timestamp: new Date().toISOString(),
-          slots: state.macros
+          slots: state.macros,
+          steps: state.macroSteps || {}
         };
         const blob = new Blob([JSON.stringify(backupData, null, 2)], { type: "application/json" });
         const url = URL.createObjectURL(blob);
@@ -5299,12 +5296,85 @@
           const json = JSON.parse(content);
           if (json && json.slots) {
             state.macros = { ...state.macros, ...json.slots };
+            if (json.steps) state.macroSteps = { ...state.macroSteps, ...json.steps };
             document.getElementById("macroText").value = state.macros[state.activeMacroSlot] || "";
             updateMacroStats();
+            renderMacroSteps();
             showToast("Macros restored from JSON file!", "success");
           }
         } catch (err) {
           showToast("Failed to parse macro JSON file.", "error");
+        }
+      });
+
+      // Full profile backup & restore (.preonic.json)
+      document.getElementById("btnBackupProfile").addEventListener("click", () => {
+        const profileData = {
+          preonic_profile: 1,
+          exportedAt: new Date().toISOString(),
+          keymaps: state.keymaps,
+          activeLayer: state.activeLayer,
+          macros: state.macros,
+          macroSteps: state.macroSteps || {},
+          knobConfigs: state.knobConfigs,
+          pwConfig: state.pwConfig,
+          mouseConfig: state.mouseConfig,
+          audioConfig: state.audioConfig,
+          autoLockTimer: state.autoLockTimer
+        };
+        const blob = new Blob([JSON.stringify(profileData, null, 2)], { type: "application/json" });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = "preonic-profile.json";
+        a.click();
+        URL.revokeObjectURL(url);
+        showToast("Downloaded full profile (.preonic.json).", "success");
+      });
+
+      document.getElementById("btnRestoreProfile").addEventListener("click", () => {
+        document.getElementById("fileProfileInput").click();
+      });
+
+      document.getElementById("fileProfileInput").addEventListener("change", async (e) => {
+        const file = e.target.files[0];
+        e.target.value = "";
+        if (!file) return;
+        try {
+          const json = JSON.parse(await file.text());
+          if (!json || !json.macros) {
+            showToast("Not a Preonic profile file.", "error");
+            return;
+          }
+          state.macros = { ...state.macros, ...json.macros };
+          if (json.macroSteps) state.macroSteps = { ...state.macroSteps, ...json.macroSteps };
+          if (Array.isArray(json.knobConfigs)) state.knobConfigs = json.knobConfigs;
+          if (json.pwConfig) state.pwConfig = { ...state.pwConfig, ...json.pwConfig };
+          if (json.mouseConfig) state.mouseConfig = { ...state.mouseConfig, ...json.mouseConfig };
+          if (json.audioConfig) state.audioConfig = { ...state.audioConfig, ...json.audioConfig };
+          if (json.keymaps) {
+            for (let l = 0; l < NUM_LAYERS; l++) {
+              if (json.keymaps[l]) state.keymaps[l] = json.keymaps[l];
+            }
+          }
+          if (typeof json.activeLayer === "number" && json.activeLayer >= 0 && json.activeLayer < NUM_LAYERS) {
+            state.activeLayer = json.activeLayer;
+            document.querySelectorAll(".layer-btn:not(.knob-layer-btn)").forEach(btn => {
+              btn.classList.toggle("active", parseInt(btn.dataset.layer, 10) === state.activeLayer);
+            });
+          }
+          if (typeof json.autoLockTimer === "number") state.autoLockTimer = json.autoLockTimer;
+
+          document.getElementById("macroText").value = state.macros[state.activeMacroSlot] || "";
+          updateMacroStats();
+          renderMacroSteps();
+          applyConfigsToUI();
+          const activeKnobBtn = document.querySelector(".knob-layer-btn.active");
+          updateKnobUIForLayer(activeKnobBtn ? parseInt(activeKnobBtn.dataset.layer, 10) : 0);
+          renderAllKeycaps();
+          showToast("Profile restored.", "success");
+        } catch (err) {
+          showToast("Failed to parse profile file.", "error");
         }
       });
 
@@ -5371,8 +5441,7 @@
           renderKeycap(2);
           showToast(`Saved knob settings for Layer ${layer}!`, "success");
         } catch (err) {
-          showToast(err.message, "error");
-          if (err.message.includes("LOCKED")) document.getElementById("unlockModal").classList.add("open");
+          handleSerialError(err);
         }
       }
 
@@ -5426,8 +5495,9 @@
 
       document.getElementById("btnCopyPw").addEventListener("click", () => {
         const text = document.getElementById("pwPreviewText").innerText;
-        navigator.clipboard.writeText(text);
-        showToast("Password copied to clipboard!", "success");
+        navigator.clipboard.writeText(text)
+          .then(() => showToast("Password copied to clipboard!", "success"))
+          .catch(() => showToast("Clipboard denied by browser.", "error"));
       });
 
       document.getElementById("btnSavePwConfig").addEventListener("click", async () => {
@@ -5447,8 +5517,7 @@
           state.pwConfig = { defaultLen: len, intervalMs: interval, specials };
           showToast("Password generator config saved to NVS!", "success");
         } catch (err) {
-          showToast(err.message, "error");
-          if (err.message.includes("LOCKED")) document.getElementById("unlockModal").classList.add("open");
+          handleSerialError(err);
         }
       });
 
@@ -5505,8 +5574,7 @@
           await serialDriver.sendCommand(CMD_SET_MOUSE_CFG, payload);
           showToast("Mouse acceleration curves saved to NVS!", "success");
         } catch (err) {
-          showToast(err.message, "error");
-          if (err.message.includes("LOCKED")) document.getElementById("unlockModal").classList.add("open");
+          handleSerialError(err);
         }
       });
 
@@ -5532,8 +5600,7 @@
           await serialDriver.sendCommand(CMD_TEST_PIEZO, payload);
           showToast(`Playing ${freq}Hz tone for ${dur}ms!`, "success");
         } catch (err) {
-          showToast(err.message, "error");
-          if (err.message.includes("LOCKED")) document.getElementById("unlockModal").classList.add("open");
+          handleSerialError(err);
         }
       });
 
@@ -5555,8 +5622,7 @@
           state.audioConfig.clickyEn = (clicky !== 0);
           showToast("Piezo audio settings saved to NVS!", "success");
         } catch (err) {
-          showToast(err.message, "error");
-          if (err.message.includes("LOCKED")) document.getElementById("unlockModal").classList.add("open");
+          handleSerialError(err);
         }
       });
 
@@ -5592,14 +5658,7 @@
       // GitHub Header Badge Click -> Navigate to Firmware tab
       const githubBadge = document.getElementById("githubBadge");
       if (githubBadge) {
-        githubBadge.addEventListener("click", () => {
-          document.querySelectorAll(".tab-btn").forEach(b => b.classList.remove("active"));
-          document.querySelectorAll(".tab-panel").forEach(p => p.classList.remove("active"));
-          const fwTabBtn = document.querySelector('.tab-btn[data-tab="tab-firmware"]');
-          if (fwTabBtn) fwTabBtn.classList.add("active");
-          const fwPanel = document.getElementById("tab-firmware");
-          if (fwPanel) fwPanel.classList.add("active");
-        });
+        githubBadge.addEventListener("click", () => switchTab("tab-firmware"));
       }
 
       // Check Updates button in Tab 8
@@ -5699,62 +5758,68 @@
       state.githubStatus = "checking";
       updateFirmwareUI();
 
+      let anyOk = false;
+
+      // 1. Fetch latest release
+      let relData = null;
       try {
-        // 1. Fetch latest release
-        let relData = null;
+        const relRes = await fetch(`https://api.github.com/repos/${repo}/releases/latest`, {
+          headers: { "Accept": "application/vnd.github.v3+json" }
+        });
+        if (relRes.ok) {
+          relData = await relRes.json();
+          anyOk = true;
+        }
+      } catch (e) {
+        console.warn("Releases fetch error:", e);
+      }
+
+      // Fallback to tags if releases 404 or empty
+      if (!relData || !relData.tag_name) {
         try {
-          const relRes = await fetch(`https://api.github.com/repos/${repo}/releases/latest`, {
+          const tagsRes = await fetch(`https://api.github.com/repos/${repo}/tags?per_page=1`, {
             headers: { "Accept": "application/vnd.github.v3+json" }
           });
-          if (relRes.ok) {
-            relData = await relRes.json();
-          }
-        } catch (e) {
-          console.warn("Releases fetch error:", e);
-        }
-
-        // Fallback to tags if releases 404 or empty
-        if (!relData || !relData.tag_name) {
-          try {
-            const tagsRes = await fetch(`https://api.github.com/repos/${repo}/tags?per_page=1`, {
-              headers: { "Accept": "application/vnd.github.v3+json" }
-            });
-            if (tagsRes.ok) {
-              const tags = await tagsRes.json();
-              if (tags && tags.length > 0) {
-                relData = {
-                  tag_name: tags[0].name,
-                  name: tags[0].name,
-                  published_at: null,
-                  html_url: `https://github.com/${repo}/releases/tag/${tags[0].name}`,
-                  assets: []
-                };
-              }
+          if (tagsRes.ok) {
+            const tags = await tagsRes.json();
+            if (tags && tags.length > 0) {
+              relData = {
+                tag_name: tags[0].name,
+                name: tags[0].name,
+                published_at: null,
+                html_url: `https://github.com/${repo}/releases/tag/${tags[0].name}`,
+                assets: []
+              };
+              anyOk = true;
             }
-          } catch (e) {
-            console.warn("Tags fetch error:", e);
-          }
-        }
-        state.githubLatestRelease = relData;
-
-        // 2. Fetch latest commits
-        try {
-          const commRes = await fetch(`https://api.github.com/repos/${repo}/commits?per_page=6`, {
-            headers: { "Accept": "application/vnd.github.v3+json" }
-          });
-          if (commRes.ok) {
-            state.githubCommits = await commRes.json();
           }
         } catch (e) {
-          console.warn("Commits fetch error:", e);
+          console.warn("Tags fetch error:", e);
         }
+      }
+      state.githubLatestRelease = relData;
 
+      // 2. Fetch latest commits
+      try {
+        const commRes = await fetch(`https://api.github.com/repos/${repo}/commits?per_page=6`, {
+          headers: { "Accept": "application/vnd.github.v3+json" }
+        });
+        if (commRes.ok) {
+          state.githubCommits = await commRes.json();
+          anyOk = true;
+        }
+      } catch (e) {
+        console.warn("Commits fetch error:", e);
+      }
+
+      if (anyOk) {
         state.githubCachedAt = Date.now();
         state.githubStatus = "loaded";
         showToast("GitHub updates checked.", "info");
-      } catch (err) {
-        console.warn("GitHub API error:", err);
+      } else {
+        // Nothing answered — don't stamp the cache, show the error state.
         state.githubStatus = "error";
+        showToast("GitHub updates check failed (offline or rate limited).", "error");
       }
 
       updateFirmwareUI();
@@ -5958,9 +6023,17 @@
         await doDisconnect();
         showToast("Keyboard rebooted into Bootloader mode! Drag & drop UF2 file to flash.", "success");
       } catch (err) {
-        console.log("Bootloader reboot triggered, serial connection closed:", err);
-        await doDisconnect();
-        showToast("Keyboard rebooted into Bootloader mode! Drag & drop UF2 file to flash.", "success");
+        const msg = err.message || "";
+        if (msg.includes("LOCKED")) {
+          document.getElementById("unlockModal").classList.add("open");
+          showToast("Keyboard is locked. Press Fn + Z to unlock, then retry.", "error");
+        } else if (msg.includes("timed out")) {
+          showToast("No response to the reboot command.", "error");
+        } else {
+          console.log("Bootloader reboot triggered, serial connection closed:", err);
+          await doDisconnect();
+          showToast("Keyboard rebooted into Bootloader mode! Drag & drop UF2 file to flash.", "success");
+        }
       }
     }
 
